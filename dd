@@ -1,0 +1,257 @@
+-- ============================================================================
+-- READ-ONLY PATH SCANNER & OUTPUT UI BOX (For Own / Authorized Dev Testing)
+-- Scans Follow/Profile/Firebase instances & displays found paths in a UI box
+-- ============================================================================
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+local BOX_KEY = "_ZaynPathOutputBox"
+if _G[BOX_KEY] and typeof(_G[BOX_KEY].Destroy) == "function" then
+	pcall(_G[BOX_KEY].Destroy)
+end
+
+local Conns = {}
+local Lines = {}
+local SeenPaths = {}
+local ScreenGuiRef = nil
+local OutputLabelRef = nil
+
+local KEYWORDS = { "follow", "follower", "following", "profile", "firebase", "social" }
+
+local function getUiRoot()
+	local ok, core = pcall(function() return CoreGui end)
+	if ok and core then
+		local testOk = pcall(function()
+			local f = Instance.new("Folder"); f.Parent = core; f:Destroy()
+		end)
+		if testOk then return core end
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function matchesKeyword(str)
+	local s = string.lower(tostring(str or ""))
+	for _, kw in ipairs(KEYWORDS) do
+		if string.find(s, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function renderOutput()
+	if OutputLabelRef and OutputLabelRef.Parent then
+		OutputLabelRef.Text = (#Lines > 0) and table.concat(Lines, "\n") or "Koi matching path nahi mila. 'Scan Now' dabao ya UI/Remote activity check karo."
+	end
+end
+
+local function addPathEntry(tag, fullPath, detail)
+	local key = tag .. "|" .. fullPath .. "|" .. tostring(detail or "")
+	if SeenPaths[key] then return end
+	SeenPaths[key] = true
+
+	local entry = string.format("[%s] %s%s", tag, fullPath, detail and (" -> " .. tostring(detail)) or "")
+	table.insert(Lines, entry)
+	if #Lines > 150 then
+		table.remove(Lines, 1)
+	end
+	renderOutput()
+end
+
+local function inspectInstance(inst)
+	if not inst or not inst.Parent then return end
+	local nameMatch = matchesKeyword(inst.Name)
+
+	if inst:IsA("RemoteEvent") or inst:IsA("RemoteFunction") or inst:IsA("BindableEvent") then
+		if nameMatch then
+			addPathEntry("REMOTE", inst:GetFullName(), inst.ClassName)
+		end
+	elseif inst:IsA("StringValue") or inst:IsA("IntValue") or inst:IsA("NumberValue") or inst:IsA("BoolValue") then
+		if nameMatch then
+			addPathEntry("VALUE", inst:GetFullName(), tostring(inst.Value))
+		end
+		table.insert(Conns, inst.Changed:Connect(function(newVal)
+			if nameMatch then
+				addPathEntry("VAL-CHG", inst:GetFullName(), tostring(newVal))
+			end
+		end))
+	elseif inst:IsA("TextLabel") or inst:IsA("TextButton") then
+		local txtMatch = matchesKeyword(inst.Text)
+		if nameMatch or txtMatch then
+			addPathEntry("UI", inst:GetFullName(), "\"" .. tostring(inst.Text) .. "\"")
+		end
+		table.insert(Conns, inst:GetPropertyChangedSignal("Text"):Connect(function()
+			if matchesKeyword(inst.Name) or matchesKeyword(inst.Text) then
+				addPathEntry("UI-CHG", inst:GetFullName(), "\"" .. tostring(inst.Text) .. "\"")
+			end
+		end))
+	end
+end
+
+local function scanNow()
+	table.clear(Lines)
+	table.clear(SeenPaths)
+
+	local roots = {
+		ReplicatedStorage,
+		LocalPlayer:FindFirstChild("PlayerGui"),
+		LocalPlayer:FindFirstChild("leaderstats"),
+	}
+
+	for _, root in ipairs(roots) do
+		if root then
+			for _, d in ipairs(root:GetDescendants()) do
+				inspectInstance(d)
+			end
+		end
+	end
+
+	if #Lines == 0 then
+		addPathEntry("INFO", "Scan Complete", "0 matching remotes/values/UI found")
+	end
+	renderOutput()
+end
+
+local function buildOutputBox()
+	local sg = Instance.new("ScreenGui")
+	sg.Name = "PathFinderOutputGui"
+	sg.ResetOnSpawn = false
+	sg.IgnoreGuiInset = true
+	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	sg.Parent = getUiRoot()
+	ScreenGuiRef = sg
+
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.new(0, 360, 0, 230)
+	frame.Position = UDim2.new(0.52, 0, 0.14, 0)
+	frame.BackgroundColor3 = Color3.fromRGB(14, 12, 26)
+	frame.BorderSizePixel = 0
+	frame.Active = true
+	frame.Parent = sg
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(135, 95, 255)
+	stroke.Thickness = 1.5
+	stroke.Parent = frame
+
+	local top = Instance.new("Frame")
+	top.Size = UDim2.new(1, 0, 0, 32)
+	top.BackgroundColor3 = Color3.fromRGB(26, 22, 48)
+	top.BorderSizePixel = 0
+	top.Parent = frame
+	Instance.new("UICorner", top).CornerRadius = UDim.new(0, 10)
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -135, 1, 0)
+	title.Position = UDim2.new(0, 10, 0, 0)
+	title.BackgroundTransparency = 1
+	title.Text = "PATH OUTPUT BOX"
+	title.TextColor3 = Color3.fromRGB(240, 235, 255)
+	title.Font = Enum.Font.GothamBlack
+	title.TextSize = 11
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = top
+
+	-- Drag support
+	local dragging, dStart, sPos = false, Vector2.zero, frame.Position
+	table.insert(Conns, top.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging = true; dStart = inp.Position; sPos = frame.Position
+		end
+	end))
+	table.insert(Conns, UserInputService.InputChanged:Connect(function(inp)
+		if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+			local delta = inp.Position - dStart
+			frame.Position = UDim2.new(sPos.X.Scale, sPos.X.Offset + delta.X, sPos.Y.Scale, sPos.Y.Offset + delta.Y)
+		end
+	end))
+	table.insert(Conns, UserInputService.InputEnded:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end))
+
+	local function addTopBtn(txt, xOff, col, fn)
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(0, 52, 0, 20)
+		b.Position = UDim2.new(1, xOff, 0.5, -10)
+		b.BackgroundColor3 = col
+		b.Text = txt
+		b.TextColor3 = Color3.fromRGB(255, 255, 255)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 9
+		b.Parent = top
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+		table.insert(Conns, b.MouseButton1Click:Connect(fn))
+	end
+
+	addTopBtn("Scan Now", -114, Color3.fromRGB(68, 48, 132), scanNow)
+	addTopBtn("Close", -56, Color3.fromRGB(120, 28, 52), function()
+		if _G[BOX_KEY] and typeof(_G[BOX_KEY].Destroy) == "function" then
+			_G[BOX_KEY].Destroy()
+		end
+	end)
+
+	local scroll = Instance.new("ScrollingFrame")
+	scroll.Size = UDim2.new(1, -12, 1, -40)
+	scroll.Position = UDim2.new(0, 6, 0, 36)
+	scroll.BackgroundColor3 = Color3.fromRGB(8, 7, 16)
+	scroll.BorderSizePixel = 0
+	scroll.ScrollBarThickness = 4
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+	scroll.Parent = frame
+	Instance.new("UICorner", scroll).CornerRadius = UDim.new(0, 6)
+
+	local outLbl = Instance.new("TextLabel")
+	outLbl.Size = UDim2.new(1, -8, 0, 0)
+	outLbl.Position = UDim2.new(0, 4, 0, 4)
+	outLbl.AutomaticSize = Enum.AutomaticSize.Y
+	outLbl.BackgroundTransparency = 1
+	outLbl.TextColor3 = Color3.fromRGB(185, 235, 255)
+	outLbl.Font = Enum.Font.Code
+	outLbl.TextSize = 10
+	outLbl.TextWrapped = true
+	outLbl.TextXAlignment = Enum.TextXAlignment.Left
+	outLbl.TextYAlignment = Enum.TextYAlignment.Top
+	outLbl.Parent = scroll
+	OutputLabelRef = outLbl
+
+	renderOutput()
+end
+
+local function destroyBox()
+	for i = #Conns, 1, -1 do
+		if Conns[i] and Conns[i].Connected then
+			pcall(function() Conns[i]:Disconnect() end)
+		end
+		Conns[i] = nil
+	end
+	if ScreenGuiRef and ScreenGuiRef.Parent then
+		pcall(function() ScreenGuiRef:Destroy() end)
+		ScreenGuiRef = nil
+	end
+	OutputLabelRef = nil
+	_G[BOX_KEY] = nil
+end
+
+_G[BOX_KEY] = { Destroy = destroyBox }
+
+buildOutputBox()
+scanNow()
+
+table.insert(Conns, ReplicatedStorage.DescendantAdded:Connect(inspectInstance))
+local pGui = LocalPlayer:FindFirstChild("PlayerGui")
+if pGui then
+	table.insert(Conns, pGui.DescendantAdded:Connect(inspectInstance))
+end
